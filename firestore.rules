@@ -1,0 +1,127 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // --- Helpers ----------------------------------------------------
+
+    // Reads the caller's profile to find their role. Results are cached
+    // within a single request, so calling this twice costs one read.
+    function userData() {
+      return get(/databases/$(database)/documents/users/$(request.auth.uid)).data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isAdmin() {
+      return isSignedIn() && userData().ruolo == 'admin';
+    }
+
+    function isOperatoreDi(classeId) {
+      return isSignedIn()
+        && userData().ruolo == 'operatore'
+        && classeId in userData().classiAssegnate;
+    }
+
+    function isGenitoreDi(genitoriIds) {
+      return isSignedIn() && request.auth.uid in genitoriIds;
+    }
+
+    // A closed day is not reopenable through a presence-record edit either
+    // — otherwise "Uscita" could still be registered on a child chiudiGiornata
+    // already flagged as uscitaNonRegistrata.
+    function giornataChiusa(classeId, data) {
+      return exists(/databases/$(database)/documents/chiusure/$(classeId + '_' + data));
+    }
+
+    // --- Users ------------------------------------------------------
+    // Everyone reads their own profile — the app needs it to know the
+    // role. Only the admin writes, otherwise a user could set their own
+    // role to admin.
+
+    match /users/{uid} {
+      allow read: if isSignedIn() && (request.auth.uid == uid || isAdmin());
+      allow write: if isAdmin();
+    }
+
+    // --- Schools ----------------------------------------------------
+
+    match /scuole/{scuolaId} {
+      allow read: if isSignedIn();
+      allow write: if isAdmin();
+    }
+
+    // --- Classes ----------------------------------------------------
+
+    match /classi/{classeId} {
+      allow read: if isAdmin() || isOperatoreDi(classeId);
+      allow write: if isAdmin();
+    }
+
+    // --- Children ---------------------------------------------------
+
+    match /bambini/{bambinoId} {
+      allow read: if isAdmin()
+                  || isOperatoreDi(resource.data.classeId)
+                  || isGenitoreDi(resource.data.genitoriIds);
+      allow write: if isAdmin();
+    }
+
+    // --- Presence records -------------------------------------------
+    // resource.data  = the document as currently stored
+    // request.resource.data = the document the caller wants to write
+    //
+    // On create the document does not exist yet, so only request.resource
+    // is available. On update both are, which lets us compare them.
+
+    match /presenze/{presenzaId} {
+      allow read: if isAdmin()
+                  || isOperatoreDi(resource.data.classeId)
+                  || isGenitoreDi(resource.data.genitoriIds);
+
+      allow create: if isAdmin() || isOperatoreDi(request.resource.data.classeId);
+
+      // The operator may change state and times, but not the fields that
+      // decide who can read the record, and not once the day is closed.
+      // Without these three checks an operator could reassign a record to
+      // a different parent.
+      //
+      // The admin is trusted for corrections and is bound by neither
+      // restriction — see correggiPresenza in lib/data/presenze.ts.
+      //
+      // Blocked once the day is closed: chiudiGiornata's own batch still
+      // passes this, because exists() sees the pre-batch state, where the
+      // chiusura document does not exist yet.
+      allow update: if isAdmin()
+                    || (isOperatoreDi(resource.data.classeId)
+                        && request.resource.data.bambinoId == resource.data.bambinoId
+                        && request.resource.data.classeId == resource.data.classeId
+                        && request.resource.data.genitoriIds == resource.data.genitoriIds
+                        && !giornataChiusa(resource.data.classeId, resource.data.data));
+
+      allow delete: if isAdmin();
+    }
+
+    // --- Day closings -----------------------------------------------
+    // Create but no update: closing a day is not reversible by the
+    // operator who did it. Deleting the document reopens the day — see
+    // riapriGiornata in lib/data/presenze.ts — and only the admin may
+    // do that.
+
+    match /chiusure/{chiusuraId} {
+      allow read: if isAdmin() || isOperatoreDi(resource.data.classeId);
+      allow create: if isOperatoreDi(request.resource.data.classeId);
+      allow update, delete: if isAdmin();
+    }
+
+    // --- Default deny -----------------------------------------------
+    // Firestore already denies unmatched paths; stating it makes the
+    // intent explicit.
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

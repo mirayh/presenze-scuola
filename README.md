@@ -1,36 +1,115 @@
-This is a [Next.js](https://nextjs.org) project bootstrapped with [`create-next-app`](https://nextjs.org/docs/app/api-reference/cli/create-next-app).
+# Gestione Presenze — pre-scuola e post-scuola
 
-## Getting Started
+Piattaforma web per digitalizzare l'appello di pre-scuola e post-scuola:
+gli operatori registrano ogni giorno l'ingresso e l'uscita dei bambini, i
+genitori vedono in tempo reale se e quando il proprio figlio è stato
+preso in carico.
 
-First, run the development server:
+## Stack
 
-```bash
-npm run dev
-# or
-yarn dev
-# or
-pnpm dev
-# or
-bun dev
+- **Next.js (App Router)** — un solo progetto per le tre sezioni
+  (admin/operatore/genitore), routing basato su cartelle, componenti
+  client (`"use client"`) perché tutta l'interazione è lato utente su
+  dati letti/scritti direttamente da Firestore.
+- **Firebase Authentication** — email/password. `lib/auth-context.tsx`
+  espone l'utente e il suo profilo (ruolo) via React Context.
+- **Cloud Firestore** — database dei dati applicativi. Scelto rispetto
+  a Realtime Database per le query strutturate (filtri composti,
+  `array-contains`) necessarie a segregare i dati per ruolo.
+
+## Ruoli e permessi
+
+Tre ruoli, salvati su `users/{uid}.ruolo`: `admin`, `operatore`,
+`genitore`. Ogni sezione (`app/admin`, `app/operatore`, `app/genitore`)
+ha un `layout.tsx` che reindirizza chi non ha il ruolo giusto — è però
+**solo una comodità lato UI**. L'unica applicazione dei permessi che
+conta davvero è `firestore.rules`: ogni lettura e scrittura è verificata
+lì, a prescindere da cosa mostri l'interfaccia.
+
+| Ruolo | Può |
+|---|---|
+| **admin** | Creare scuole, classi, bambini, utenti; assegnare operatori alle classi; correggere presenze e riaprire una giornata chiusa (`app/admin/presenze`) |
+| **operatore** | Fare l'appello solo delle classi a cui è assegnato (`classiAssegnate` sul suo profilo); registrare ingresso/uscita; chiudere la giornata |
+| **genitore** | Vedere solo le presenze dei propri figli (via `bambini.genitoriIds`), oggi e nei giorni precedenti |
+
+Le query lato client sono scritte per *dimostrare* alle regole che il
+risultato è ammesso — es. `where("genitoriIds", "array-contains", uid)`
+— una query senza quel filtro viene rifiutata da Firestore anche se il
+chiamante avrebbe diritto a un sottoinsieme dei risultati (le regole non
+filtrano, verificano che l'intera query sia già ristretta).
+
+## Modello dati
+
+```
+scuole/{id}          nome, indirizzo
+classi/{id}           scuolaId, nome, annoScolastico, operatoriIds[]
+bambini/{id}           scuolaId, classeId, nome, cognome, dataNascita, genitoriIds[]
+users/{uid}            ruolo, nome, cognome, email, scuolaId?, classiAssegnate?
+presenze/{data_bambinoId}   stato, oraIngresso, oraUscita, genitoriIds[], ...
+chiusure/{classeId_data}    bambiniAggiunti, usciteNonRegistrate, ...
 ```
 
-Open [http://localhost:3000](http://localhost:3000) with your browser to see the result.
+Due scelte non ovvie:
 
-You can start editing the page by modifying `app/page.tsx`. The page auto-updates as you edit the file.
+- **`genitoriIds` è duplicato su ogni `presenze`**, non solo su
+  `bambini`. È un indice di accesso: la regola di lettura di `presenze`
+  fa `request.auth.uid in resource.data.genitoriIds` senza dover
+  risalire al documento `bambini`. Quando i genitori di un bambino
+  cambiano, `aggiornaGenitori` (`lib/data/bambini.ts`) aggiorna in batch
+  sia `bambini` sia **tutte** le sue `presenze` passate, altrimenti un
+  nuovo genitore non vedrebbe lo storico e uno rimosso lo vedrebbe
+  ancora.
+- **Nessun orario viene mai inventato.** `oraIngresso`/`oraUscita` sono
+  sempre `serverTimestamp()` al momento dell'azione. La chiusura
+  giornata non riempie un'uscita mancante con un orario stimato — marca
+  il record con `uscitaNonRegistrata: true` e lo lascia incompleto. Una
+  correzione admin successiva (`correggiPresenza`) segue la stessa
+  regola: registra il momento della correzione, non un orario passato
+  dichiarato dall'operatore.
 
-This project uses [`next/font`](https://nextjs.org/docs/app/building-your-application/optimizing/fonts) to automatically optimize and load [Geist](https://vercel.com/font), a new font family for Vercel.
+## Flusso "chiusura giornata"
 
-## Learn More
+`chiudiGiornata` (`lib/data/presenze.ts`) fa in un unico batch:
+1. crea `presenze` con `stato: "assente"` per i bambini della classe
+   senza alcuna registrazione quel giorno;
+2. marca `uscitaNonRegistrata: true` sui bambini ancora `"presente"`;
+3. crea il documento `chiusure/{classeId}_{data}`.
 
-To learn more about Next.js, take a look at the following resources:
+Da quel momento `firestore.rules` blocca ulteriori modifiche a quelle
+`presenze` da parte dell'operatore (`giornataChiusa()` verifica
+l'esistenza del documento `chiusure`). Solo l'admin può riaprire la
+giornata (elimina il documento `chiusure`) o correggere un singolo
+record, da `app/admin/presenze`.
 
-- [Next.js Documentation](https://nextjs.org/docs) - learn about Next.js features and API.
-- [Learn Next.js](https://nextjs.org/learn) - an interactive Next.js tutorial.
+## Setup
 
-You can check out [the Next.js GitHub repository](https://github.com/vercel/next.js) - your feedback and contributions are welcome!
+1. Crea un progetto Firebase, abilita **Authentication (Email/Password)**
+   e **Cloud Firestore**.
+2. Copia `.env.local.example` in `.env.local` e incolla la config web
+   del progetto (Project settings → General → Your apps).
+3. Scarica una service account key (Project settings → Service
+   accounts → Generate new private key) e salvala come
+   `serviceAccountKey.json` nella root — serve solo allo script di seed,
+   che usa l'Admin SDK per bypassare le regole in fase di creazione dati.
+4. `npm install`
+5. `firebase deploy --only firestore:rules` (richiede
+   [Firebase CLI](https://firebase.google.com/docs/cli): `npm i -g firebase-tools`, poi `firebase login`).
+6. `npm run seed` — crea una scuola, due classi, due operatori, due
+   genitori e cinque bambini demo. Stampa le credenziali a fine
+   esecuzione (tutte con password `password123`).
+7. `npm run dev` e apri `http://localhost:3000`.
 
-## Deploy on Vercel
+## Test delle regole
 
-The easiest way to deploy your Next.js app is to use the [Vercel Platform](https://vercel.com/new?utm_medium=default-template&filter=next.js&utm_source=create-next-app&utm_campaign=create-next-app-readme) from the creators of Next.js.
+`tests/rules.test.js` verifica la segregazione dei dati (un genitore non
+legge i figli di un altro, un operatore non legge un'altra classe, una
+query senza filtro viene rifiutata, un utente non può auto-promuoversi
+admin, un operatore non può modificare una `presenza` a giornata
+chiusa...) contro l'emulatore Firestore:
 
-Check out our [Next.js deployment documentation](https://nextjs.org/docs/app/building-your-application/deploying) for more details.
+```bash
+npm install -D vitest @firebase/rules-unit-testing
+firebase emulators:exec --only firestore "npx vitest run"
+```
+
+Richiede **Java 21+** per l'emulatore Firestore.
