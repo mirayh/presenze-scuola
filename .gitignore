@@ -45,6 +45,10 @@ next-env.d.ts
 serviceAccountKey.json
 .env.local
 
+# Firebase project alias — identifies which real project this points to,
+# no reason to ship it to whoever clones the repo
+.firebaserc
+
 # Claude Code tooling — not part of the project itself
 /.claude/
 /.agents/

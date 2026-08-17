@@ -102,6 +102,18 @@ record, da `app/admin/presenze`.
    esecuzione (tutte con password `password123`).
 7. `npm run dev` e apri `http://localhost:3000`.
 
+## Utenti di test
+
+Creati da `npm run seed`, tutti con password `password123`:
+
+| Ruolo | Email |
+|---|---|
+| Amministratore | admin@test.it |
+| Operatore (Prima A) | operatore1@test.it |
+| Operatore (Seconda B) | operatore2@test.it |
+| Genitore | genitore1@test.it |
+| Genitore | genitore2@test.it |
+
 ## Test delle regole
 
 `tests/rules.test.js` verifica la segregazione dei dati (un genitore non
