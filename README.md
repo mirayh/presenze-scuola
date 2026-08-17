@@ -95,12 +95,17 @@ record, da `app/admin/presenze`.
    `serviceAccountKey.json` nella root — serve solo allo script di seed,
    che usa l'Admin SDK per bypassare le regole in fase di creazione dati.
 4. `npm install`
-5. `firebase deploy --only firestore:rules` (richiede
-   [Firebase CLI](https://firebase.google.com/docs/cli): `npm i -g firebase-tools`, poi `firebase login`).
-6. `npm run seed` — crea una scuola, due classi, due operatori, due
+5. Installa [Firebase CLI](https://firebase.google.com/docs/cli)
+   (`npm i -g firebase-tools`), poi `firebase login` e `firebase use --add`
+   per collegare la cartella al progetto creato al passo 1 (il repo non
+   include un `.firebaserc`, quindi questo passo è necessario).
+6. `firebase deploy --only firestore` — pubblica sia `firestore.rules`
+   sia l'indice composito richiesto dalla query del genitore
+   (`firestore.indexes.json`).
+7. `npm run seed` — crea una scuola, due classi, due operatori, due
    genitori e cinque bambini demo. Stampa le credenziali a fine
    esecuzione (tutte con password `password123`).
-7. `npm run dev` e apri `http://localhost:3000`.
+8. `npm run dev` e apri `http://localhost:3000`.
 
 ## Utenti di test
 
