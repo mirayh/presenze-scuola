@@ -4,13 +4,13 @@ import {
   where,
   orderBy,
   getDocs,
-  getDoc,
   doc,
   setDoc,
   updateDoc,
   deleteDoc,
   writeBatch,
   serverTimestamp,
+  Timestamp,
 } from "firebase/firestore";
 import { db } from "@/lib/firebase";
 import type { Bambino, Chiusura, Presenza, StatoPresenza } from "@/lib/types";
@@ -21,16 +21,40 @@ function idPresenza(data: string, bambinoId: string) {
   return `${data}_${bambinoId}`;
 }
 
+// "13:45" + "2026-08-17" -> that local moment. Used only by
+// correggiPresenza: everywhere else a time is written it's
+// serverTimestamp(), because only a manual admin correction has any
+// business asserting a specific past moment.
+function orarioLocale(data: string, ora: string): Timestamp {
+  const [ore, minuti] = ora.split(":").map(Number);
+  const d = new Date(`${data}T00:00:00`);
+  d.setHours(ore, minuti, 0, 0);
+  return Timestamp.fromDate(d);
+}
+
 // Firestore rules only allow the operator to *create* a chiusura, not
 // update one — closing the same class/day a second time gets rejected
 // with a permission error. Checking first lets the UI stop that before
 // it happens instead of surfacing a confusing failure.
+//
+// A query, not getDoc(id) — on most days no chiusura exists yet, and a
+// get() on a document that isn't there makes `resource` null in the
+// rule, so resource.data.classeId throws and the read is denied. A
+// where()-filtered query doesn't have that problem: the rule matches
+// the filter itself, the same way it does for presenze/bambini reads.
 export async function chiusuraEsistente(
   classeId: string,
   data: string
 ): Promise<Chiusura | null> {
-  const snap = await getDoc(doc(db, "chiusure", `${classeId}_${data}`));
-  return snap.exists() ? ({ id: snap.id, ...snap.data() } as Chiusura) : null;
+  const snap = await getDocs(
+    query(
+      collection(db, "chiusure"),
+      where("classeId", "==", classeId),
+      where("data", "==", data)
+    )
+  );
+  const d = snap.docs[0];
+  return d ? ({ id: d.id, ...d.data() } as Chiusura) : null;
 }
 
 // Every presence record for one class on one day.
@@ -180,27 +204,49 @@ export async function riapriGiornata(classeId: string, data: string) {
   await deleteDoc(doc(db, "chiusure", `${classeId}_${data}`));
 }
 
-// Admin-only correction, for when an operator's record needs fixing and
-// the day may already be closed. Like the operator actions, this never
-// backdates a time — the timestamp it writes is the moment of the
-// correction, not a claim about when the child actually arrived or left.
-// Correcting supersedes chiudiGiornata's own guesses, so both of its
-// flags are cleared.
+// Admin-only correction, for when an operator's record is wrong, missing
+// entirely, or the day is already closed. Unlike every other write in
+// this file, this one takes real clock times instead of
+// serverTimestamp() — an admin correction exists specifically to state
+// what time something actually happened, which is knowledge only a
+// human has. setDoc (not updateDoc) so it also works when no record
+// exists yet for that child that day. Correcting supersedes
+// chiudiGiornata's own guesses, so both of its flags are cleared.
+//
+// ingresso/uscita are "HH:MM" or "" (not entered). No ingresso means
+// assente; ingresso without uscita means presente; both means uscito —
+// the state follows from the times, not the other way around.
 export async function correggiPresenza(
-  presenzaId: string,
-  stato: StatoPresenza
+  bambino: Bambino,
+  data: string,
+  ingresso: string,
+  uscita: string,
+  adminUid: string
 ) {
-  const campiStato =
-    stato === "assente"
-      ? { oraIngresso: null, oraUscita: null, uscitaRegistrataDaUid: null }
-      : stato === "presente"
-        ? { oraIngresso: serverTimestamp(), oraUscita: null, uscitaRegistrataDaUid: null }
-        : { oraUscita: serverTimestamp() };
+  if (ingresso && uscita && uscita <= ingresso) {
+    throw new Error("L'uscita non può precedere l'ingresso.");
+  }
 
-  await updateDoc(doc(db, "presenze", presenzaId), {
+  const oraIngresso = ingresso ? orarioLocale(data, ingresso) : null;
+  const oraUscita = oraIngresso && uscita ? orarioLocale(data, uscita) : null;
+  const stato: StatoPresenza = !oraIngresso
+    ? "assente"
+    : oraUscita
+      ? "uscito"
+      : "presente";
+
+  await setDoc(doc(db, "presenze", idPresenza(data, bambino.id)), {
+    bambinoId: bambino.id,
+    classeId: bambino.classeId,
+    scuolaId: bambino.scuolaId,
+    data,
     stato,
-    uscitaNonRegistrata: false,
+    oraIngresso,
+    oraUscita,
+    registratoDaUid: adminUid,
+    uscitaRegistrataDaUid: oraUscita ? adminUid : null,
     chiusuraAutomatica: false,
-    ...campiStato,
+    uscitaNonRegistrata: false,
+    genitoriIds: bambino.genitoriIds,
   });
 }

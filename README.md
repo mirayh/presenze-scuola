@@ -59,13 +59,16 @@ Due scelte non ovvie:
   sia `bambini` sia **tutte** le sue `presenze` passate, altrimenti un
   nuovo genitore non vedrebbe lo storico e uno rimosso lo vedrebbe
   ancora.
-- **Nessun orario viene mai inventato.** `oraIngresso`/`oraUscita` sono
-  sempre `serverTimestamp()` al momento dell'azione. La chiusura
-  giornata non riempie un'uscita mancante con un orario stimato — marca
-  il record con `uscitaNonRegistrata: true` e lo lascia incompleto. Una
-  correzione admin successiva (`correggiPresenza`) segue la stessa
-  regola: registra il momento della correzione, non un orario passato
-  dichiarato dall'operatore.
+- **Il sistema non inventa mai un orario da solo.** Ogni scrittura
+  dell'operatore (`registraStato`, `registraUscita`) usa
+  `serverTimestamp()` — l'orario è sempre quello reale del check-in/
+  check-out. La chiusura giornata non riempie un'uscita mancante con un
+  orario stimato — marca il record con `uscitaNonRegistrata: true` e lo
+  lascia incompleto piuttosto che inventare un dato. L'unica eccezione è
+  volutamente una correzione admin (`correggiPresenza`): lì è l'admin, un
+  umano con conoscenza reale dei fatti, ad affermare l'orario esatto —
+  per questo accetta un orario passato scelto a mano, cosa che nessun'
+  altra scrittura nell'app fa.
 
 ## Flusso "chiusura giornata"
 
