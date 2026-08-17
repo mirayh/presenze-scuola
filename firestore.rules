@@ -29,6 +29,15 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid in genitoriIds;
     }
 
+    // The bambino record a presenza claims to be about. Used on create to
+    // check the caller isn't asserting a classeId/genitoriIds that
+    // disagrees with the actual child — without this an operatore could
+    // hand read access to a presence record to an arbitrary uid just by
+    // writing it into genitoriIds.
+    function bambinoDiPresenza(dati) {
+      return get(/databases/$(database)/documents/bambini/$(dati.bambinoId)).data;
+    }
+
     // A closed day is not reopenable through a presence-record edit either
     // — otherwise "Uscita" could still be registered on a child chiudiGiornata
     // already flagged as uscitaNonRegistrata.
@@ -48,8 +57,11 @@ service cloud.firestore {
 
     // --- Schools ----------------------------------------------------
 
+    // Only admin screens ever read this collection (school switcher,
+    // class creation) — operatore and genitore never touch it, so there
+    // is no reason for every signed-in user to see every school's data.
     match /scuole/{scuolaId} {
-      allow read: if isSignedIn();
+      allow read: if isAdmin();
       allow write: if isAdmin();
     }
 
@@ -81,7 +93,14 @@ service cloud.firestore {
                   || isOperatoreDi(resource.data.classeId)
                   || isGenitoreDi(resource.data.genitoriIds);
 
-      allow create: if isAdmin() || isOperatoreDi(request.resource.data.classeId);
+      // The operator's own classeId/genitoriIds must match the bambino
+      // document they're claiming to record, not just whatever they typed
+      // into the write — otherwise genitoriIds could be spoofed to grant
+      // read access to an unrelated uid.
+      allow create: if isAdmin()
+                    || (isOperatoreDi(request.resource.data.classeId)
+                        && request.resource.data.classeId == bambinoDiPresenza(request.resource.data).classeId
+                        && request.resource.data.genitoriIds == bambinoDiPresenza(request.resource.data).genitoriIds);
 
       // The operator may change state and times, but not the fields that
       // decide who can read the record, and not once the day is closed.
