@@ -1,4 +1,13 @@
 {
-  "indexes": [],
+  "indexes": [
+    {
+      "collectionGroup": "presenze",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "genitoriIds", "arrayConfig": "CONTAINS" },
+        { "fieldPath": "data", "order": "DESCENDING" }
+      ]
+    }
+  ],
   "fieldOverrides": []
 }
